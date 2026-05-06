@@ -1,0 +1,9 @@
+flask>=3.0
+flask-cors>=4.0
+pillow>=10.0
+
+# Direct USB ESC/POS — talks to thermal printers natively without going
+# through CUPS. python-escpos depends on pyusb which depends on libusb;
+# install the system library first: sudo apt install -y libusb-1.0-0
+python-escpos>=3.0
+pyusb>=1.2
