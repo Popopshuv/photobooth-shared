@@ -30,6 +30,22 @@ export const printUrl = () => `${getPrinterBaseUrl()}/print`;
 export const healthUrl = () => `${getPrinterBaseUrl()}/health`;
 
 /**
+ * MJPEG stream URL for the Pi camera. `<img>` tags can't set Authorization
+ * headers, so the shared token rides as a query param. The token is
+ * already `NEXT_PUBLIC_*` (in the client bundle), so this surface isn't
+ * meaningfully weaker — just don't paste prod URLs into chat logs.
+ *
+ * Returns null if either the base URL or token is missing, so callers
+ * can short-circuit rendering instead of pointing an <img> at "".
+ */
+export function streamUrl(): string | null {
+  const base = getPrinterBaseUrl();
+  const token = getPrinterToken();
+  if (!base || !token) return null;
+  return `${base}/stream?token=${encodeURIComponent(token)}`;
+}
+
+/**
  * Standard request headers for the Pi server. Bearer auth is the only
  * thing protecting the printer from internet randos — keep the token
  * out of source control.

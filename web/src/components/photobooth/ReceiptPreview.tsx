@@ -5,6 +5,7 @@ import gsap from "gsap";
 import { Spinner } from "@/components/Spinner";
 import { RECEIPT } from "@/lib/photoboothConfig";
 import { prefersReducedMotion } from "@/lib/prefersReducedMotion";
+import { LivePrinter } from "./LivePrinter";
 
 type ReceiptLine = string | null | readonly [string, string];
 
@@ -12,9 +13,14 @@ interface ReceiptPreviewProps {
   photos: Blob[];
   brand: string;
   lines: ReadonlyArray<ReceiptLine>;
-  onPrint: () => void | Promise<void>;
   onRetake: () => void;
-  status: "idle" | "printing" | "printed" | "error";
+  /**
+   * checking — health probe in flight, auto-print pending
+   * printing — POST /print is in flight
+   * printed  — confirmation tick before reset
+   * offline  — printer unreachable; user can still save the digital copy
+   */
+  status: "checking" | "printing" | "printed" | "offline";
   error?: string | null;
 }
 
@@ -80,7 +86,6 @@ export function ReceiptPreview({
   photos,
   brand,
   lines,
-  onPrint,
   onRetake,
   status,
   error,
@@ -224,7 +229,10 @@ export function ReceiptPreview({
     }, "image/png");
   };
 
+  // "busy" disables both retake + save while the printer is mid-job so
+  // the user can't yank the strip out from under sendToPrinter.
   const busy = status === "printing";
+  const offline = status === "offline";
 
   return (
     <div
@@ -246,17 +254,26 @@ export function ReceiptPreview({
     >
       <div
         style={{
+          position: "relative",
           display: "grid",
           placeItems: "center",
           minHeight: 0,
           overflow: "auto",
         }}
       >
+        {/* Receipt canvas stays mounted at all times so [save image] keeps
+            working through the printing/printed phases. The live feed
+            overlays it during print — same screen real-estate, no DOM
+            churn for the canvas. */}
         <div
           style={{
             background: "var(--white)",
             padding: "0.75rem",
             boxShadow: "0 8px 40px rgba(0,0,0,0.6)",
+            visibility:
+              status === "printing" || status === "printed"
+                ? "hidden"
+                : "visible",
           }}
         >
           <canvas
@@ -273,6 +290,23 @@ export function ReceiptPreview({
             }}
           />
         </div>
+
+        {(status === "printing" || status === "printed") && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "grid",
+              placeItems: "center",
+              pointerEvents: "none",
+            }}
+          >
+            <LivePrinter
+              active
+              label={status === "printing" ? "printing live" : "all yours"}
+            />
+          </div>
+        )}
       </div>
 
       <footer
@@ -306,19 +340,18 @@ export function ReceiptPreview({
           [ retake ]
         </button>
 
-        {status === "error" && error && (
+        {status === "checking" && (
           <span
-            role="alert"
             style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.75rem",
               fontSize: "var(--text-xs)",
-              letterSpacing: "0.2em",
+              letterSpacing: "0.3em",
               textTransform: "uppercase",
-              color: "var(--red)",
-              flex: 1,
-              textAlign: "center",
             }}
           >
-            {error}
+            <Spinner size={16} /> connecting…
           </span>
         )}
 
@@ -349,50 +382,43 @@ export function ReceiptPreview({
           </span>
         )}
 
-        <div style={{ display: "flex", gap: "1.5rem", alignItems: "center" }}>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={!ready || busy}
-            className="hover:opacity-50 transition-opacity"
+        {offline && (
+          <span
+            role="alert"
             style={{
-              appearance: "none",
-              background: "transparent",
-              border: "none",
-              padding: "0.75rem 0",
-              margin: 0,
-              fontFamily: "var(--font-abc)",
               fontSize: "var(--text-xs)",
-              letterSpacing: "0.3em",
+              letterSpacing: "0.2em",
               textTransform: "uppercase",
-              color: "var(--white)",
-              cursor: !ready || busy ? "default" : "pointer",
+              color: "var(--red)",
+              flex: 1,
+              textAlign: "center",
             }}
           >
-            [ save image ]
-          </button>
-          <button
-            type="button"
-            onClick={() => onPrint()}
-            disabled={!ready || busy}
-            className="hover:opacity-50 transition-opacity"
-            style={{
-              appearance: "none",
-              background: "var(--white)",
-              border: "none",
-              padding: "0.85rem 1.5rem",
-              margin: 0,
-              fontFamily: "var(--font-abc)",
-              fontSize: "var(--text-xs)",
-              letterSpacing: "0.3em",
-              textTransform: "uppercase",
-              color: "var(--black)",
-              cursor: !ready || busy ? "default" : "pointer",
-            }}
-          >
-            [ print ]
-          </button>
-        </div>
+            {error || "sorry — the printer is currently offline"}
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={!ready || busy}
+          className="hover:opacity-50 transition-opacity"
+          style={{
+            appearance: "none",
+            background: "var(--white)",
+            border: "none",
+            padding: "0.85rem 1.5rem",
+            margin: 0,
+            fontFamily: "var(--font-abc)",
+            fontSize: "var(--text-xs)",
+            letterSpacing: "0.3em",
+            textTransform: "uppercase",
+            color: "var(--black)",
+            cursor: !ready || busy ? "default" : "pointer",
+          }}
+        >
+          [ save image ]
+        </button>
       </footer>
     </div>
   );

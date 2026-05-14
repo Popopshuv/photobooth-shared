@@ -4,7 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import gsap from "gsap";
 import { RevealText } from "@/components/RevealText";
 import { useCamera } from "@/lib/useCamera";
-import { printUrl, printerHeaders, RECEIPT } from "@/lib/photoboothConfig";
+import {
+  healthUrl,
+  printUrl,
+  printerHeaders,
+  RECEIPT,
+} from "@/lib/photoboothConfig";
 import { prefersReducedMotion } from "@/lib/prefersReducedMotion";
 import { Stage, type StageHandle } from "./Stage";
 import { Countdown } from "./Countdown";
@@ -14,12 +19,14 @@ type Phase =
   | "idle"        // camera live, shutter armed
   | "countdown"   // 4..1 running
   | "flashing"    // white flash + capturing in background
-  | "preview"     // strip composed, user can save / print / retake
+  | "preview"     // strip composed, auto-checking printer health
   | "printing"    // posting to /print
   | "printed"     // brief confirmation before resetting
+  | "offline"     // printer unreachable — receipt + save / retake only
   | "error";
 
 const PRINTED_HOLD_MS = 1600;
+const HEALTH_TIMEOUT_MS = 3000;
 
 export function PhotoboothContent() {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -137,9 +144,52 @@ export function PhotoboothContent() {
       }, PRINTED_HOLD_MS);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      setPhase("error");
+      setPhase("offline");
     }
   }, []);
+
+  // Once the strip is composed, see if the Pi answers. If yes, fire the
+  // print automatically — no extra tap. If no, fall to the offline view
+  // where the user can still save the digital copy or retake.
+  const autoCheckedRef = useRef(false);
+  useEffect(() => {
+    if (phase !== "preview") {
+      autoCheckedRef.current = false;
+      return;
+    }
+    if (autoCheckedRef.current) return;
+    autoCheckedRef.current = true;
+
+    let cancelled = false;
+    (async () => {
+      const ctl = new AbortController();
+      const timeout = window.setTimeout(() => ctl.abort(), HEALTH_TIMEOUT_MS);
+      let healthy = false;
+      try {
+        const res = await fetch(healthUrl(), {
+          headers: printerHeaders(),
+          signal: ctl.signal,
+          cache: "no-store",
+        });
+        healthy = res.ok;
+      } catch {
+        healthy = false;
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      if (cancelled) return;
+      if (healthy) {
+        sendToPrinter(strip);
+      } else {
+        setError("currently the printer is offline");
+        setPhase("offline");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [phase, sendToPrinter, strip]);
 
   const handleRetake = useCallback(() => {
     setStrip([]);
@@ -181,7 +231,10 @@ export function PhotoboothContent() {
         />
       )}
 
-      {(phase === "preview" || phase === "printing" || phase === "printed") && (
+      {(phase === "preview" ||
+        phase === "printing" ||
+        phase === "printed" ||
+        phase === "offline") && (
         <ReceiptPreview
           photos={strip}
           brand={RECEIPT.brand}
@@ -191,10 +244,11 @@ export function PhotoboothContent() {
               ? "printing"
               : phase === "printed"
                 ? "printed"
-                : "idle"
+                : phase === "offline"
+                  ? "offline"
+                  : "checking"
           }
           error={error}
-          onPrint={() => sendToPrinter(strip)}
           onRetake={handleRetake}
         />
       )}

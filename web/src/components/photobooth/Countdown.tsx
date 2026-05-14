@@ -39,7 +39,11 @@ export function Countdown({ active, onDone }: CountdownProps) {
         { y: 0, opacity: 1, scale: 1, duration: 0.35, ease: "power3.out" },
         i === 0 ? "+=0" : "<",
       );
-      tl.to(digit, { opacity: 0, y: -16, duration: 0.3, ease: "power2.in" }, "+=0.55");
+      tl.to(
+        digit,
+        { opacity: 0, y: -16, duration: 0.3, ease: "power2.in" },
+        "+=0.55",
+      );
     });
 
     tl.to(root, { autoAlpha: 0, duration: 0.2, ease: "power2.out" }, "+=0");
@@ -68,7 +72,7 @@ export function Countdown({ active, onDone }: CountdownProps) {
         ref={digitRef}
         style={{
           fontFamily: "var(--font-abc)",
-          fontSize: "clamp(8rem, 28vw, 22rem)",
+          fontSize: "clamp(4rem, 18vw, 12rem)",
           color: "var(--white)",
           letterSpacing: "0.05em",
           lineHeight: 1,

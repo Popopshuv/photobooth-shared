@@ -45,7 +45,11 @@ preflight passes.
 - `src/lib/useCamera.ts` — stream lifecycle + JPEG capture
 - `src/components/photobooth/ReceiptPreview.tsx` — canvas composition,
   save-as-PNG, print button
-- `src/lib/photoboothConfig.ts` — receipt copy + printer URL helpers
+- `src/components/photobooth/LivePrinter.tsx` — MJPEG `<img>` viewer
+  pointed at the Pi's `/stream` endpoint; overlays the receipt during
+  printing so the user watches their copy come off the thermal head
+- `src/lib/photoboothConfig.ts` — receipt copy + printer/stream URL
+  helpers
 
 The reveal/transition machinery, fonts, and design tokens come from
 the upstream `group-d-system` starter and follow the same rules
