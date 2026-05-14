@@ -37,8 +37,14 @@ NAT. To bridge them:
 3. **Rate limit** in the Pi server (`PHOTOBOOTH_RATE_PER_MIN`) caps
    accidental loops or someone walking through tokens.
 
-If the Pi is offline, prints just fail with an error in the preview —
-the user can still save the PNG locally.
+If the Pi is offline, the web app probes `/health` after capture and
+shows an "offline" state instead of attempting the print — the user
+can still save the digital PNG.
+
+When the Pi is online the print fires automatically as soon as the
+strip is composed (no extra tap). The live MJPEG feed from the Pi
+camera takes over the preview so the user watches their receipt come
+off the thermal head in real time.
 
 ## First-time setup
 

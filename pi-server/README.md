@@ -4,6 +4,9 @@ Flask print daemon for the photobooth. Runs on a Raspberry Pi (or any
 Linux box with the thermal printer plugged into USB). Exposes:
 
 - `GET /health` — liveness check
+- `GET /stream` — MJPEG live feed (point the Pi camera at the printer so
+  users can watch their receipt come out). Auth via `?token=` since
+  `<img>` tags can't send Authorization headers.
 - `POST /print` — multipart photos + receipt copy → ESC/POS over USB
 
 Public access is via a Cloudflare Tunnel (free, no port forwarding,
@@ -24,15 +27,25 @@ no static IP needed).
 sudo apt update
 sudo apt install -y libusb-1.0-0 fonts-dejavu-core
 
+# camera stack — picamera2 is NOT pip-installable, only apt. Skip if
+# you don't need /stream.
+sudo apt install -y python3-picamera2 python3-libcamera
+
 # project
 cd ~/
 git clone <your-fork> photobooth-shared
 cd photobooth-shared/pi-server
 
-python3 -m venv .venv
+# IMPORTANT: pass --system-site-packages so the venv can see the
+# apt-installed picamera2/libcamera modules. Without this flag /stream
+# will return "picamera2 unavailable".
+python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+If you don't want a live stream, set `PHOTOBOOTH_STREAM_ENABLED=0` in
+`.env` and skip the camera apt step.
 
 ## Configure
 
@@ -140,3 +153,27 @@ Then plug `https://printer.yourdomain.com` into the web app's
 - For an extra layer, put a Cloudflare Access policy in front of the
   hostname (one-time email codes, Google login, etc.) — only users
   who clear Access ever reach the Flask app.
+- `/stream` accepts the token in the URL (`?token=...`) because `<img>`
+  tags can't set headers. The token is already public-by-design (it
+  ships in the web bundle as `NEXT_PUBLIC_PRINTER_TOKEN`), so the
+  surface is the same — just be aware the URL may end up in logs,
+  browser history, or `Referer` headers. Don't paste prod URLs into
+  shared chats.
+
+## Live stream tuning
+
+The MJPEG broadcaster is a single-camera, many-consumer fan-out. The
+first viewer triggers picamera2 to start; the last to disconnect tears
+it down so the camera frees up between sessions. Defaults aim for
+"watch the printer chug" — low fps, low resolution, low bandwidth.
+
+```bash
+PHOTOBOOTH_STREAM_ENABLED=1        # set to 0 to disable /stream entirely
+PHOTOBOOTH_STREAM_WIDTH=640
+PHOTOBOOTH_STREAM_HEIGHT=480
+PHOTOBOOTH_STREAM_FPS=8            # bump for smoother motion, costs CPU + bandwidth
+PHOTOBOOTH_STREAM_QUALITY=70       # JPEG quality 1-95
+```
+
+The web app at `/print` keeps the receipt canvas mounted underneath the
+live feed so `[save image]` keeps working through the print phase.

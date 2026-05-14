@@ -6,11 +6,15 @@ talk to the USB thermal printer.
 
 Endpoints:
   GET  /health    -> {"ok": true, ...}
+  GET  /stream    -> MJPEG (multipart/x-mixed-replace), aim the Pi camera
+                     at the printer so users watch their receipt print live.
+                     Auth via ?token= (img tags can't send Authorization).
   POST /print     -> multipart photos + brand + lines, sent to the printer
 
 A shared bearer token (PHOTOBOOTH_PRINT_TOKEN) is required on /print and
-optional on /health. Without a token the server refuses to start so a
-mis-configured deploy can't end up wide open behind a Cloudflare Tunnel.
+/stream, and optional on /health. Without a token the server refuses to
+start so a mis-configured deploy can't end up wide open behind a
+Cloudflare Tunnel.
 
 Run:
     python3 app.py            # binds 0.0.0.0:8000
@@ -30,10 +34,16 @@ Env (everything else mirrors the kiosk server):
     PHOTOBOOTH_PHOTO_GAMMA      default 2.4
     PHOTOBOOTH_PHOTO_SHARPNESS  default 2.0
     PHOTOBOOTH_PHOTO_CONTRAST   default 0.9
+    PHOTOBOOTH_STREAM_ENABLED   1 to expose /stream, 0 to disable. Default 1
+    PHOTOBOOTH_STREAM_WIDTH     capture width.  Default 640
+    PHOTOBOOTH_STREAM_HEIGHT    capture height. Default 480
+    PHOTOBOOTH_STREAM_FPS       broadcast fps.  Default 8
+    PHOTOBOOTH_STREAM_QUALITY   JPEG quality 1-95. Default 70
 """
 
 from __future__ import annotations
 
+import hmac
 import io
 import json
 import os
@@ -81,6 +91,17 @@ PHOTO_GAMMA = float(os.environ.get("PHOTOBOOTH_PHOTO_GAMMA", "2.4"))
 PHOTO_SHARPNESS = float(os.environ.get("PHOTOBOOTH_PHOTO_SHARPNESS", "2.0"))
 PHOTO_CONTRAST = float(os.environ.get("PHOTOBOOTH_PHOTO_CONTRAST", "0.9"))
 
+STREAM_ENABLED = os.environ.get("PHOTOBOOTH_STREAM_ENABLED", "1").strip() not in (
+    "0",
+    "false",
+    "False",
+    "",
+)
+STREAM_WIDTH = int(os.environ.get("PHOTOBOOTH_STREAM_WIDTH", "640"))
+STREAM_HEIGHT = int(os.environ.get("PHOTOBOOTH_STREAM_HEIGHT", "480"))
+STREAM_FPS = max(1, int(os.environ.get("PHOTOBOOTH_STREAM_FPS", "8")))
+STREAM_QUALITY = max(1, min(95, int(os.environ.get("PHOTOBOOTH_STREAM_QUALITY", "70"))))
+
 
 # ---------- flask app ---------------------------------------------------------
 
@@ -119,9 +140,153 @@ def _rate_limited(ip: str) -> bool:
 def _check_auth() -> Optional[Response]:
     header = request.headers.get("Authorization", "")
     expected = f"Bearer {PRINT_TOKEN}"
-    if header != expected:
+    if not hmac.compare_digest(header, expected):
         return jsonify(ok=False, error="unauthorized"), 401
     return None
+
+
+def _check_stream_auth() -> Optional[Response]:
+    # Browsers can't attach Authorization headers to <img src>, so /stream
+    # also accepts ?token=. Same secret, leakier surface — that's why the
+    # token is already public-by-design (NEXT_PUBLIC_PRINTER_TOKEN).
+    token = request.args.get("token", "")
+    if not token:
+        header = request.headers.get("Authorization", "")
+        if header.startswith("Bearer "):
+            token = header[len("Bearer "):]
+    if not hmac.compare_digest(token, PRINT_TOKEN):
+        return jsonify(ok=False, error="unauthorized"), 401
+    return None
+
+
+# ---------- mjpeg broadcaster -------------------------------------------------
+
+class _CameraBroadcaster:
+    """Single-camera, many-consumer JPEG fan-out.
+
+    The first /stream request spins up the picamera2 capture thread. The
+    last one to disconnect tears it down so the camera frees up between
+    sessions. Frames are tagged with a monotonic seq so consumers can
+    block-wait for the next one without busy-polling.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._jpeg: Optional[bytes] = None
+        self._seq = 0
+        self._refs = 0
+        self._running = False
+        self._thread: Optional[threading.Thread] = None
+        self._error: Optional[str] = None
+
+    @property
+    def error(self) -> Optional[str]:
+        with self._cond:
+            return self._error
+
+    def attach(self) -> None:
+        with self._cond:
+            self._refs += 1
+            if self._running:
+                return
+            self._error = None
+            self._running = True
+            self._thread = threading.Thread(target=self._loop, daemon=True)
+            self._thread.start()
+
+    def detach(self) -> None:
+        with self._cond:
+            if self._refs > 0:
+                self._refs -= 1
+            if self._refs == 0:
+                self._running = False
+                self._cond.notify_all()
+
+    def _loop(self) -> None:
+        try:
+            from picamera2 import Picamera2  # type: ignore
+        except Exception as exc:
+            with self._cond:
+                self._error = f"picamera2 unavailable: {exc}"
+                self._running = False
+                self._cond.notify_all()
+            print(f"[stream] {self._error}", flush=True)
+            return
+
+        cam = None
+        try:
+            cam = Picamera2()
+            cfg = cam.create_video_configuration(
+                main={"size": (STREAM_WIDTH, STREAM_HEIGHT), "format": "RGB888"}
+            )
+            cam.configure(cfg)
+            cam.start()
+            interval = 1.0 / STREAM_FPS
+            print(
+                f"[stream] camera up {STREAM_WIDTH}x{STREAM_HEIGHT} @ {STREAM_FPS}fps",
+                flush=True,
+            )
+            while True:
+                with self._cond:
+                    if not self._running:
+                        break
+                t0 = time.time()
+                try:
+                    arr = cam.capture_array()
+                    img = Image.fromarray(arr)
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=STREAM_QUALITY)
+                    data = buf.getvalue()
+                except Exception as exc:
+                    print(f"[stream] capture skipped: {exc}", flush=True)
+                    time.sleep(0.25)
+                    continue
+                with self._cond:
+                    self._jpeg = data
+                    self._seq += 1
+                    self._cond.notify_all()
+                dt = time.time() - t0
+                if dt < interval:
+                    time.sleep(interval - dt)
+        except Exception as exc:
+            with self._cond:
+                self._error = f"camera init failed: {exc}"
+            print(f"[stream] {self._error}", flush=True)
+        finally:
+            if cam is not None:
+                try:
+                    cam.stop()
+                except Exception:
+                    pass
+                try:
+                    cam.close()
+                except Exception:
+                    pass
+            with self._cond:
+                self._running = False
+                self._jpeg = None
+                self._cond.notify_all()
+            print("[stream] camera down", flush=True)
+
+    def iter_frames(self):
+        seen = 0
+        while True:
+            with self._cond:
+                while self._running and self._seq == seen:
+                    # Bail after a brief idle if the camera died on init so
+                    # the HTTP response can close cleanly.
+                    self._cond.wait(timeout=5.0)
+                if not self._running and self._jpeg is None:
+                    return
+                if self._seq == seen:
+                    continue
+                seen = self._seq
+                data = self._jpeg
+            if data is not None:
+                yield data
+
+
+_CAMERA = _CameraBroadcaster()
 
 
 # ---------- bitmap text rendering --------------------------------------------
@@ -307,7 +472,40 @@ def health():
         printer_pid=hex(PRINTER_PID),
         head_dots=PRINTER_HEAD_DOTS,
         rate_per_min=RATE_PER_MIN,
+        stream_enabled=STREAM_ENABLED,
+        stream_error=_CAMERA.error,
     )
+
+
+@app.route("/stream")
+def stream():
+    if not STREAM_ENABLED:
+        return jsonify(ok=False, error="stream disabled"), 404
+    auth_err = _check_stream_auth()
+    if auth_err is not None:
+        return auth_err
+
+    _CAMERA.attach()
+    boundary = b"frame"
+
+    def gen():
+        try:
+            for jpg in _CAMERA.iter_frames():
+                yield (
+                    b"--" + boundary + b"\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    b"Content-Length: " + str(len(jpg)).encode() + b"\r\n\r\n"
+                    + jpg + b"\r\n"
+                )
+        finally:
+            _CAMERA.detach()
+
+    resp = Response(gen(), mimetype=f"multipart/x-mixed-replace; boundary={boundary.decode()}")
+    # Defeat any intermediary buffering — frames need to flush immediately.
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return resp
 
 
 @app.route("/print", methods=["POST"])

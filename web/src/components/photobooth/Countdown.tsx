@@ -9,7 +9,7 @@ interface CountdownProps {
   onDone: () => void;
 }
 
-const DIGITS = ["4", "3", "2", "1"];
+const DIGITS = ["3", "2", "1"];
 
 export function Countdown({ active, onDone }: CountdownProps) {
   const rootRef = useRef<HTMLDivElement>(null);
